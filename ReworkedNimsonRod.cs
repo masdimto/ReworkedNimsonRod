@@ -12,7 +12,7 @@ namespace CloudRodBuffPlugin
     public class CloudRodBuff : TerrariaPlugin
     {
         public override string Name => "CloudRodBuff";
-        public override Version Version => new Version(1, 4, 0);
+        public override Version Version => new Version(1, 4, 1);
         public override string Author => "CustomPlugin";
         public override string Description => "Nimbus Rod menyambar Magnet Sphere Bolt setiap 10x hit hujan per musuh, dan Crimson Rod memberikan Blood Bleed DoT.";
 
@@ -162,10 +162,10 @@ namespace CloudRodBuffPlugin
                 NetMessage.SendData(27, -1, -1, null, projIdx); // Packet 27 = ProjectileNew
             }
 
-            // Pastikan damage petir langsung masuk ke target meskipun proyektil bergerak sangat cepat di server
+            // Pastikan damage petir langsung masuk ke target
             if (target.active && !target.dontTakeDamage)
             {
-                target.StrikeNPC(boltDamage, 2f, direction.X >= 0 ? 1 : -1, false, false, false);
+                target.StrikeNPC(boltDamage, 2f, direction.X >= 0 ? 1 : -1);
                 NetMessage.SendData((int)PacketTypes.NpcUpdate, -1, -1, null, target.whoAmI);
             }
         }
