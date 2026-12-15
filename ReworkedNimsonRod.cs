@@ -12,14 +12,14 @@ namespace CloudRodBuffPlugin
     public class CloudRodBuff : TerrariaPlugin
     {
         public override string Name => "CloudRodBuff";
-        public override Version Version => new Version(1, 2, 1);
+        public override Version Version => new Version(1, 3, 1);
         public override string Author => "CustomPlugin";
-        public override string Description => "Nimbus Rod menyambar petir setiap 10x hit hujan per musuh, dan Crimson Rod memberikan debuff Blood Butchered.";
+        public override string Description => "Nimbus Rod menembakkan Magnet Sphere Bolt setiap 10x hit hujan per musuh, dan Crimson Rod memberikan debuff Blood Butchered.";
 
         // Menghitung jumlah hit hujan Nimbus Rod per musuh: <npcIndex, hitCount>
         private Dictionary<int, int> nimbusHitCounter = new Dictionary<int, int>();
 
-        // Jumlah hit hujan Nimbus Rod untuk memicu 1 sambaran petir per musuh
+        // Jumlah hit hujan Nimbus Rod untuk memicu 1 tembakan petir per musuh
         private const int HitsRequiredForLightning = 10;
 
         public CloudRodBuff(Main game) : base(game) { }
@@ -48,27 +48,30 @@ namespace CloudRodBuffPlugin
             int ownerIdx = args.Player.whoAmI;
             int npcIdx = args.Npc.whoAmI;
 
-            // Cari awan aktif (Nimbus atau Crimson) milik pemain di atas musuh
+            // Cari awan aktif (Nimbus = 238, Crimson = 244) milik pemain di atas musuh
             Projectile activeCloud = FindPlayerCloudAboveNpc(ownerIdx, args.Npc);
             if (activeCloud == null)
                 return;
 
+            // Cek apakah pemain sedang memegang rod yang sesuai, ATAU damage masuk dalam rentang damage tetesan hujan
             bool isHoldingSameRod = args.Player.HeldItem != null &&
-                ((activeCloud.type == ProjectileID.RainCloudRaining && args.Player.HeldItem.type == ItemID.NimbusRod) ||
-                 (activeCloud.type == ProjectileID.BloodCloudRaining && args.Player.HeldItem.type == ItemID.CrimsonRod));
+                ((activeCloud.type == 238 && args.Player.HeldItem.type == ItemID.NimbusRod) ||
+                 (activeCloud.type == 244 && args.Player.HeldItem.type == ItemID.CrimsonRod));
 
             if (!isHoldingSameRod && !IsRainDamageRange(activeCloud.type, args.Damage))
                 return;
 
-            // 1. Jika awan adalah Crimson Rod -> berikan debuff Blood Butchered (ID 320) selama 5 detik
-            if (activeCloud.type == ProjectileID.BloodCloudRaining)
+            // 1. Jika awan adalah Crimson Rod (244) -> berikan debuff Blood Butchered (ID 320) selama 6 detik
+            if (activeCloud.type == 244)
             {
-                args.Npc.AddBuff(320, 300);
+                args.Npc.AddBuff(320, 360);
+                // Kirim paket NpcBuffs (Packet 54) agar visual percikan darah langsung muncul di client
+                NetMessage.SendData(54, -1, -1, null, npcIdx);
                 return;
             }
 
-            // 2. Jika awan adalah Nimbus Rod -> hitung hit per musuh (setiap 10x hit memicu petir)
-            if (activeCloud.type == ProjectileID.RainCloudRaining)
+            // 2. Jika awan adalah Nimbus Rod (238) -> hitung hit per musuh (setiap 10x hit memicu petir)
+            if (activeCloud.type == 238)
             {
                 if (!nimbusHitCounter.ContainsKey(npcIdx))
                     nimbusHitCounter[npcIdx] = 0;
@@ -78,7 +81,7 @@ namespace CloudRodBuffPlugin
                 if (nimbusHitCounter[npcIdx] >= HitsRequiredForLightning)
                 {
                     nimbusHitCounter[npcIdx] = 0;
-                    SpawnLightningFromCloud(activeCloud, args.Npc, ownerIdx);
+                    SpawnMagnetBoltFromCloud(activeCloud, args.Npc, ownerIdx);
                 }
             }
         }
@@ -94,12 +97,13 @@ namespace CloudRodBuffPlugin
                 if (!proj.active || proj.owner != ownerIdx)
                     continue;
 
-                if (proj.type == ProjectileID.RainCloudRaining || proj.type == ProjectileID.BloodCloudRaining)
+                // 238 = RainCloudRaining (Nimbus Rod), 244 = BloodCloudRaining (Crimson Rod)
+                if (proj.type == 238 || proj.type == 244)
                 {
                     float dx = Math.Abs(proj.Center.X - targetNpc.Center.X);
                     float dy = targetNpc.Center.Y - proj.Center.Y;
 
-                    if (dx <= 48f && dy >= 0f && dy <= 900f)
+                    if (dx <= 80f && dy >= -20f && dy <= 1000f)
                     {
                         if (dy < bestDist)
                         {
@@ -115,23 +119,23 @@ namespace CloudRodBuffPlugin
 
         private bool IsRainDamageRange(int cloudType, int damage)
         {
-            if (cloudType == ProjectileID.BloodCloudRaining)
-                return damage >= 5 && damage <= 35; // Base damage Crimson Rod = 12
-            if (cloudType == ProjectileID.RainCloudRaining)
-                return damage >= 15 && damage <= 85; // Base damage Nimbus Rod = 30
+            if (cloudType == 244) // Crimson Rod (base 12)
+                return damage >= 1 && damage <= 55;
+            if (cloudType == 238) // Nimbus Rod (base 30)
+                return damage >= 10 && damage <= 125;
             return false;
         }
 
-        private void SpawnLightningFromCloud(Projectile cloud, NPC target, int ownerIdx)
+        private void SpawnMagnetBoltFromCloud(Projectile cloud, NPC target, int ownerIdx)
         {
             Vector2 startPos = cloud.Center;
             Vector2 direction = target.Center - startPos;
-            float angle = (float)Math.Atan2(direction.Y, direction.X);
-            Vector2 velocity = Vector2.Normalize(direction) * 14f;
+            if (direction == Vector2.Zero)
+                direction = Vector2.UnitY;
 
-            int lightningDamage = 65; // Damage petir Nimbus Rod
-            float ai0 = angle;
-            float ai1 = Main.rand.Next(100);
+            // MagnetSphereBolt (ID 255): petir biru elektrik dari Magnet Sphere
+            Vector2 velocity = Vector2.Normalize(direction) * 14f;
+            int boltDamage = 45; // Seimbang dengan base damage Nimbus Rod (30)
 
             int projIdx = Projectile.NewProjectile(
                 Projectile.GetNoneSource(),
@@ -139,12 +143,10 @@ namespace CloudRodBuffPlugin
                 startPos.Y,
                 velocity.X,
                 velocity.Y,
-                466, // ID 466: CultistLightningOrbArc (petir menyambar dari awan ke target)
-                lightningDamage,
+                255, // ProjectileID.MagnetSphereBolt
+                boltDamage,
                 2f,
-                ownerIdx,
-                ai0,
-                ai1
+                ownerIdx
             );
 
             if (projIdx >= 0 && projIdx < Main.maxProjectiles)
@@ -152,7 +154,7 @@ namespace CloudRodBuffPlugin
                 Main.projectile[projIdx].friendly = true;
                 Main.projectile[projIdx].hostile = false;
                 Main.projectile[projIdx].magic = true;
-                NetMessage.SendData((int)PacketTypes.ProjectileNew, -1, -1, null, projIdx);
+                NetMessage.SendData(27, -1, -1, null, projIdx); // Packet 27 = ProjectileNew
             }
         }
 
