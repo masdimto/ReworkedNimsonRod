@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
-using Terraria.DataStructures;
 using Terraria.ID;
 using TerrariaApi.Server;
 using TShockAPI;
@@ -13,7 +12,7 @@ namespace CloudRodBuffPlugin
     public class CloudRodBuff : TerrariaPlugin
     {
         public override string Name => "CloudRodBuff";
-        public override Version Version => new Version(1, 2, 0);
+        public override Version Version => new Version(1, 2, 1);
         public override string Author => "CustomPlugin";
         public override string Description => "Nimbus Rod menyambar petir setiap 10x hit hujan per musuh, dan Crimson Rod memberikan debuff Blood Butchered.";
 
@@ -135,12 +134,12 @@ namespace CloudRodBuffPlugin
             float ai1 = Main.rand.Next(100);
 
             int projIdx = Projectile.NewProjectile(
-                new EntitySource_Misc("NimbusCloudLightning"),
+                Projectile.GetNoneSource(),
                 startPos.X,
                 startPos.Y,
                 velocity.X,
                 velocity.Y,
-                ProjectileID.CultistLightningOrbArc, // ID 466: Petir menyambar dari awan ke target
+                466, // ID 466: CultistLightningOrbArc (petir menyambar dari awan ke target)
                 lightningDamage,
                 2f,
                 ownerIdx,
@@ -152,7 +151,7 @@ namespace CloudRodBuffPlugin
             {
                 Main.projectile[projIdx].friendly = true;
                 Main.projectile[projIdx].hostile = false;
-                Main.projectile[projIdx].DamageType = DamageClass.Magic;
+                Main.projectile[projIdx].magic = true;
                 NetMessage.SendData((int)PacketTypes.ProjectileNew, -1, -1, null, projIdx);
             }
         }
