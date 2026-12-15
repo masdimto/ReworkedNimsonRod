@@ -12,14 +12,18 @@ namespace CloudRodBuffPlugin
     public class CloudRodBuff : TerrariaPlugin
     {
         public override string Name => "CloudRodBuff";
-        public override Version Version => new Version(1, 3, 1);
+        public override Version Version => new Version(1, 4, 0);
         public override string Author => "CustomPlugin";
-        public override string Description => "Nimbus Rod menembakkan Magnet Sphere Bolt setiap 10x hit hujan per musuh, dan Crimson Rod memberikan debuff Blood Butchered.";
+        public override string Description => "Nimbus Rod menyambar Magnet Sphere Bolt setiap 10x hit hujan per musuh, dan Crimson Rod memberikan Blood Bleed DoT.";
 
         // Menghitung jumlah hit hujan Nimbus Rod per musuh: <npcIndex, hitCount>
         private Dictionary<int, int> nimbusHitCounter = new Dictionary<int, int>();
 
-        // Jumlah hit hujan Nimbus Rod untuk memicu 1 tembakan petir per musuh
+        // Menyimpan status bleed Crimson Rod per musuh: <npcIndex, sisaTickBleed>
+        private Dictionary<int, int> crimsonBleedTimers = new Dictionary<int, int>();
+        private int dotTickCounter = 0;
+
+        // Jumlah hit hujan Nimbus Rod untuk memicu 1 sambaran petir per musuh
         private const int HitsRequiredForLightning = 10;
 
         public CloudRodBuff(Main game) : base(game) { }
@@ -53,7 +57,6 @@ namespace CloudRodBuffPlugin
             if (activeCloud == null)
                 return;
 
-            // Cek apakah pemain sedang memegang rod yang sesuai, ATAU damage masuk dalam rentang damage tetesan hujan
             bool isHoldingSameRod = args.Player.HeldItem != null &&
                 ((activeCloud.type == 238 && args.Player.HeldItem.type == ItemID.NimbusRod) ||
                  (activeCloud.type == 244 && args.Player.HeldItem.type == ItemID.CrimsonRod));
@@ -61,12 +64,12 @@ namespace CloudRodBuffPlugin
             if (!isHoldingSameRod && !IsRainDamageRange(activeCloud.type, args.Damage))
                 return;
 
-            // 1. Jika awan adalah Crimson Rod (244) -> berikan debuff Blood Butchered (ID 320) selama 6 detik
+            // 1. Jika awan adalah Crimson Rod (244) -> berikan Blood Bleed DoT nyata (5 detik = 300 ticks) + visual Blood Butchered
             if (activeCloud.type == 244)
             {
-                args.Npc.AddBuff(320, 360);
-                // Kirim paket NpcBuffs (Packet 54) agar visual percikan darah langsung muncul di client
+                args.Npc.AddBuff(320, 300);
                 NetMessage.SendData(54, -1, -1, null, npcIdx);
+                crimsonBleedTimers[npcIdx] = 300;
                 return;
             }
 
@@ -81,7 +84,7 @@ namespace CloudRodBuffPlugin
                 if (nimbusHitCounter[npcIdx] >= HitsRequiredForLightning)
                 {
                     nimbusHitCounter[npcIdx] = 0;
-                    SpawnMagnetBoltFromCloud(activeCloud, args.Npc, ownerIdx);
+                    SpawnMagnetBoltFromCloud(activeCloud, args.Npc, args.Player);
                 }
             }
         }
@@ -103,7 +106,7 @@ namespace CloudRodBuffPlugin
                     float dx = Math.Abs(proj.Center.X - targetNpc.Center.X);
                     float dy = targetNpc.Center.Y - proj.Center.Y;
 
-                    if (dx <= 80f && dy >= -20f && dy <= 1000f)
+                    if (dx <= 85f && dy >= -20f && dy <= 1000f)
                     {
                         if (dy < bestDist)
                         {
@@ -126,17 +129,17 @@ namespace CloudRodBuffPlugin
             return false;
         }
 
-        private void SpawnMagnetBoltFromCloud(Projectile cloud, NPC target, int ownerIdx)
+        private void SpawnMagnetBoltFromCloud(Projectile cloud, NPC target, Player owner)
         {
             Vector2 startPos = cloud.Center;
             Vector2 direction = target.Center - startPos;
             if (direction == Vector2.Zero)
                 direction = Vector2.UnitY;
 
-            // MagnetSphereBolt (ID 255): petir biru elektrik dari Magnet Sphere
-            Vector2 velocity = Vector2.Normalize(direction) * 14f;
+            Vector2 velocity = Vector2.Normalize(direction) * 16f;
             int boltDamage = 45; // Seimbang dengan base damage Nimbus Rod (30)
 
+            // ai[0] = target.whoAmI wajib diisi untuk MagnetSphereBolt (ID 255) agar mengunci dan menampilkan sinar petir ke target
             int projIdx = Projectile.NewProjectile(
                 Projectile.GetNoneSource(),
                 startPos.X,
@@ -146,7 +149,9 @@ namespace CloudRodBuffPlugin
                 255, // ProjectileID.MagnetSphereBolt
                 boltDamage,
                 2f,
-                ownerIdx
+                owner.whoAmI,
+                target.whoAmI,
+                0f
             );
 
             if (projIdx >= 0 && projIdx < Main.maxProjectiles)
@@ -156,10 +161,18 @@ namespace CloudRodBuffPlugin
                 Main.projectile[projIdx].magic = true;
                 NetMessage.SendData(27, -1, -1, null, projIdx); // Packet 27 = ProjectileNew
             }
+
+            // Pastikan damage petir langsung masuk ke target meskipun proyektil bergerak sangat cepat di server
+            if (target.active && !target.dontTakeDamage)
+            {
+                target.StrikeNPC(boltDamage, 2f, direction.X >= 0 ? 1 : -1, false, false, false);
+                NetMessage.SendData((int)PacketTypes.NpcUpdate, -1, -1, null, target.whoAmI);
+            }
         }
 
         private void OnGameUpdate(EventArgs args)
         {
+            // 1. Bersihkan counter hit Nimbus untuk NPC yang sudah mati
             if (nimbusHitCounter.Count > 0)
             {
                 var keys = new List<int>(nimbusHitCounter.Keys);
@@ -168,6 +181,53 @@ namespace CloudRodBuffPlugin
                     if (npcIdx < 0 || npcIdx >= Main.maxNPCs || !Main.npc[npcIdx].active)
                     {
                         nimbusHitCounter.Remove(npcIdx);
+                    }
+                }
+            }
+
+            // 2. Proses DoT berdarah nyata untuk Crimson Rod setiap 1 detik (60 ticks)
+            if (crimsonBleedTimers.Count > 0)
+            {
+                dotTickCounter++;
+                bool applyDamageThisTick = (dotTickCounter >= 60);
+                if (applyDamageThisTick)
+                    dotTickCounter = 0;
+
+                var bleedKeys = new List<int>(crimsonBleedTimers.Keys);
+                foreach (int npcIdx in bleedKeys)
+                {
+                    if (npcIdx < 0 || npcIdx >= Main.maxNPCs || !Main.npc[npcIdx].active)
+                    {
+                        crimsonBleedTimers.Remove(npcIdx);
+                        continue;
+                    }
+
+                    if (applyDamageThisTick)
+                    {
+                        NPC npc = Main.npc[npcIdx];
+                        if (!npc.dontTakeDamage && npc.life > 0)
+                        {
+                            int bleedDamage = 5; // 5 DPS berdarah (seimbang dengan Blood Butchered)
+                            npc.life -= bleedDamage;
+                            if (npc.life <= 0)
+                            {
+                                npc.life = 0;
+                                npc.checkDead();
+                            }
+                            else
+                            {
+                                NetMessage.SendData((int)PacketTypes.NpcUpdate, -1, -1, null, npcIdx);
+                            }
+
+                            // Tampilkan angka damage DoT merah di atas musuh
+                            CombatText.NewText(npc.getRect(), new Color(220, 30, 30), bleedDamage, false, true);
+                        }
+                    }
+
+                    crimsonBleedTimers[npcIdx]--;
+                    if (crimsonBleedTimers[npcIdx] <= 0)
+                    {
+                        crimsonBleedTimers.Remove(npcIdx);
                     }
                 }
             }
